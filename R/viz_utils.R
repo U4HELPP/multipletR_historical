@@ -256,4 +256,82 @@ gem_classification_summary <- function(gem_df, method="default", ncol=2, main_ti
 
 
 
+#' @title Panel of Multiplet Band Density Plots
+#' @description Convenience wrapper that produces the full set of multiplet
+#'   density plots requested for the validation: all multiplets, each symmetric
+#'   band pair, and/or each individual band. Returns a named list of ggplot
+#'   objects (skipped small bands are dropped).
+#' @param gem_df A data frame processed by \code{prep_gem_counts()} and
+#'   \code{assign_percent_bands()}.
+#' @param which Character vector, any of "all", "symmetric", "individual".
+#'   Default all three.
+#' @param include_excluded Logical. If FALSE (default), the <5% / >95% bands are
+#'   left out of the symmetric and individual panels.
+#' @param percent_band_col,sym_band_col Band column names. Defaults
+#'   "percentBand" / "symBand".
+#' @param min_cells Integer passed to \code{multiplet_band_density()}. Default 20.
+#' @param ... Additional arguments passed to \code{multiplet_band_density()} /
+#'   \code{species_density_plot()} (e.g. \code{graft_col}, \code{host_col},
+#'   \code{assigned_species_col}).
+#' @return A named list of ggplot objects. Keys: "all", "sym:<label>",
+#'   "ind:<label>".
+#' @details To arrange the returned list into a grid:
+#'   \code{gridExtra::grid.arrange(grobs = plots, ncol = 2)}; to save each:
+#'   \code{Map(function(p, nm) ggplot2::ggsave(paste0(nm, ".png"), p), plots, names(plots))}.
+#' @examples
+#' \dontrun{
+#' plots <- multiplet_band_density_panel(gem_df, graft_col = "GRCh38", host_col = "mm10")
+#' gridExtra::grid.arrange(grobs = plots, ncol = 2)
+#' }
+#' @export
+multiplet_band_density_panel <- function(gem_df,
+                                         which = c("all", "symmetric", "individual"),
+                                         include_excluded = FALSE,
+                                         percent_band_col = "percentBand",
+                                         sym_band_col = "symBand",
+                                         min_cells = 20,
+                                         ...){
+  
+  which <- match.arg(which, several.ok = TRUE)
+  plots <- list()
+  
+  if ("all" %in% which) {
+    plots[["all"]] <- multiplet_band_density(gem_df, bands = "all",
+                                             min_cells = min_cells, ...)
+  }
+  
+  if ("symmetric" %in% which) {
+    if (!sym_band_col %in% names(gem_df)) {
+      warning("symBand column not found; skipping symmetric panels.")
+    } else {
+      sym_levels <- levels(gem_df[[sym_band_col]])
+      if (!include_excluded) {
+        sym_levels <- setdiff(sym_levels, "excluded (<5% / >95%)")
+      }
+      for (sl in sym_levels) {
+        plots[[paste0("sym:", sl)]] <-
+          multiplet_band_density(gem_df, bands = sl, band_col = sym_band_col,
+                                 min_cells = min_cells, title = sl, ...)
+      }
+    }
+  }
+  
+  if ("individual" %in% which) {
+    pb_levels <- levels(gem_df[[percent_band_col]])
+    if (!include_excluded) {
+      pb_levels <- setdiff(pb_levels, c("0-5", "95-100"))
+    }
+    for (pl in pb_levels) {
+      plots[[paste0("ind:", pl)]] <-
+        multiplet_band_density(gem_df, bands = pl, band_col = percent_band_col,
+                               min_cells = min_cells,
+                               title = paste0(pl, "% mouse"), ...)
+    }
+  }
+  
+  # Drop skipped (NULL) bands.
+  plots <- plots[!vapply(plots, is.null, logical(1))]
+  return(plots)
+}
+
 

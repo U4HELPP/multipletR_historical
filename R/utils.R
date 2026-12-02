@@ -234,3 +234,290 @@ intersect_and_subset <- function(df1, df2) {
   # Return a list containing both processed data frames
   return(list(df1 = df1_subset, df2 = df2_subset))
 }
+
+
+
+
+
+
+
+
+
+#' @title Load and Prepare a List of GEM / Synthetic Count Files
+#' @description Reads a list of GEM classification files (or synthetic count
+#'   files formatted the same way), runs \code{prep_gem_counts()} and
+#'   \code{assign_percent_bands()} on each, and returns either a named list of
+#'   per-sample data frames or a single combined data frame.
+#' @param file_list Character vector of file paths.
+#' @param sample_names Optional character vector of sample labels (same length
+#'   as \code{file_list}). Default is NA, which uses the file basenames.
+#' @param sep Field separator passed to \code{read.delim()}. Default ",".
+#' @param header Logical, passed to \code{read.delim()}. Default TRUE.
+#' @param row_names Column index for barcodes, passed as \code{row.names} to
+#'   \code{read.delim()}. Default 1 (matches the package example data).
+#' @param combine Logical. If TRUE, row-bind all samples into one data frame
+#'   with a \code{sample} column; if FALSE (default), return a named list.
+#' @param cuts Band cut points (fractions) passed to \code{assign_percent_bands()}.
+#' @param ... Additional arguments passed to \code{prep_gem_counts()} (e.g.
+#'   \code{graft_col}, \code{host_col}, \code{call_col}, \code{graft_label},
+#'   \code{host_label}, \code{suffix}).
+#' @return A named list of prepared, banded data frames, or a single combined
+#'   data frame if \code{combine = TRUE}.
+#' @details NOTE: pooling multiple samples into one data frame (combine = TRUE)
+#'   mixes their RNA-content distributions. For the overlap validation, running
+#'   the plots per sample (the default list) is usually what you want; the
+#'   combined option is for an aggregate view only.
+#' @examples
+#' \dontrun{
+#' files <- c("example_data/VCU-BC-043_StandardMouse_gem_classification.csv",
+#'            "example_data/VCU-PC-081_4220_LowMouse_gem_classification.csv")
+#' gem_list <- load_and_prep_gems(files, graft_col = "GRCh38", host_col = "mm10",
+#'                                graft_label = "GRCh38", host_label = "mm10")
+#' }
+#' @export
+load_and_prep_gems <- function(file_list,
+                               sample_names = NA,
+                               sep = ",",
+                               header = TRUE,
+                               row_names = 1,
+                               combine = FALSE,
+                               cuts = c(.05, .10, .20, .30, .70, .80, .90, .95),
+                               ...){
+  
+  if (all(is.na(sample_names))) {
+    sample_names <- basename(as.character(file_list))
+  }
+  if (length(sample_names) != length(file_list)) {
+    stop("sample_names must be the same length as file_list.")
+  }
+  
+  prepped <- Map(function(f, nm){
+    raw <- read.delim(f, header = header, row.names = row_names, sep = sep)
+    df  <- prep_gem_counts(raw, ...)
+    df  <- assign_percent_bands(df, cuts = cuts)
+    df$sample <- nm
+    df
+  }, file_list, sample_names)
+  
+  names(prepped) <- sample_names
+  
+  if (combine) {
+    return(do.call(rbind, prepped))
+  }
+  return(prepped)
+}
+
+
+#' @title Assign Percent-Host (Percent-Mouse) Bands
+#' @description Adds a \code{percentBand} column (individual bands) and a
+#'   \code{symBand} column (symmetric band pairs) to a data frame already
+#'   processed by \code{prep_gem_counts()}.
+#' @param gem_df A data frame processed by \code{prep_gem_counts()} (must
+#'   contain the \code{percent_col}).
+#' @param percent_col Character. Column holding the host/mouse proportion
+#'   (0-1 scale). Default "percentHost".
+#' @param cuts Numeric vector of cut points as fractions (0-1), in increasing
+#'   order. Default \code{c(.05, .10, .20, .30, .70, .80, .90, .95)}, yielding
+#'   the bins used in the manuscript. Boundaries are left-closed, so a value
+#'   exactly equal to a cut falls into the upper band.
+#' @return \code{gem_df} with two added columns:
+#'   \itemize{
+#'     \item \code{percentBand}: ordered factor with levels
+#'       "0-5","5-10","10-20","20-30","30-70","70-80","80-90","90-95","95-100".
+#'     \item \code{symBand}: factor collapsing symmetric pairs
+#'       ("excluded (<5% / >95%)", "5-10% / 90-95%", "10-20% / 80-90%",
+#'        "20-30% / 70-80%", "30-70% (center/safe)").
+#'   }
+#' @details The default cuts assume the symmetric bin scheme from the paper. If
+#'   you pass a different \code{cuts} vector the band labels are generated from
+#'   it automatically, but the symmetric mapping is only defined for the default
+#'   8-cut scheme; with custom cuts \code{symBand} is returned as NA with a
+#'   warning.
+#' @examples
+#' \dontrun{
+#' gem_df <- prep_gem_counts(raw, graft_col = "GRCh38", host_col = "mm10")
+#' gem_df <- assign_percent_bands(gem_df)
+#' table(gem_df$percentBand)
+#' }
+#' @export
+assign_percent_bands <- function(gem_df,
+                                 percent_col = "percentHost",
+                                 cuts = c(.05, .10, .20, .30, .70, .80, .90, .95)){
+  
+  if (!percent_col %in% names(gem_df)) {
+    stop(paste0("Column '", percent_col,
+                "' not found. Run prep_gem_counts() first."))
+  }
+  if (is.unsorted(cuts) || any(cuts <= 0) || any(cuts >= 1)) {
+    stop("cuts must be increasing fractions strictly between 0 and 1.")
+  }
+  
+  p <- gem_df[[percent_col]]
+  
+  # Build individual-band labels from the cut points (as percentages).
+  edges <- c(0, cuts, 1) * 100
+  labs  <- paste0(edges[-length(edges)], "-", edges[-1])   # e.g. "0-5","5-10",...
+  idx   <- findInterval(p, cuts)                            # 0..length(cuts)
+  gem_df$percentBand <- factor(labs[idx + 1], levels = labs, ordered = TRUE)
+  
+  # Symmetric pairing (defined for the default 8-cut scheme only).
+  default_cuts <- c(.05, .10, .20, .30, .70, .80, .90, .95)
+  if (isTRUE(all.equal(cuts, default_cuts))) {
+    sym_map <- c(
+      "0-5"    = "excluded (<5% / >95%)",
+      "95-100" = "excluded (<5% / >95%)",
+      "5-10"   = "5-10% / 90-95%",
+      "90-95"  = "5-10% / 90-95%",
+      "10-20"  = "10-20% / 80-90%",
+      "80-90"  = "10-20% / 80-90%",
+      "20-30"  = "20-30% / 70-80%",
+      "70-80"  = "20-30% / 70-80%",
+      "30-70"  = "30-70% (center/safe)"
+    )
+    sym_levels <- c("excluded (<5% / >95%)", "5-10% / 90-95%",
+                    "10-20% / 80-90%", "20-30% / 70-80%",
+                    "30-70% (center/safe)")
+    gem_df$symBand <- factor(sym_map[as.character(gem_df$percentBand)],
+                             levels = sym_levels)
+  } else {
+    warning("Symmetric band mapping is only defined for the default cut scheme; symBand set to NA.")
+    gem_df$symBand <- NA
+  }
+  
+  return(gem_df)
+}
+
+
+#' @title Linear Percent Scatter with Band Boundary Lines
+#' @description Draws the existing linear percent scatter plot and overlays
+#'   horizontal band boundary lines at the given percent-host (percent-mouse)
+#'   cut points. Cells are NOT recolored; the underlying point coloring from
+#'   \code{linear_percent_scatter()} is preserved.
+#' @param gem_df A data frame processed by \code{prep_gem_counts()}.
+#' @param cuts Numeric vector of band cut points as fractions (0-1). Default
+#'   \code{c(.05, .10, .20, .30, .70, .80, .90, .95)}.
+#' @param exclusion_cuts Numeric vector of cut points to draw as the hard
+#'   "indistinguishable from single-species" boundaries (styled distinctly).
+#'   Default \code{c(.05, .95)}.
+#' @param interior_col Color for interior band lines. Default "grey60".
+#' @param exclusion_col Color for the exclusion boundary lines. Default "firebrick".
+#' @param label_bands Logical. If TRUE (default), annotate each cut with its
+#'   percentage on the right edge of the plot.
+#' @param ... Additional arguments passed through to
+#'   \code{linear_percent_scatter()} (e.g. \code{title}, \code{Yaxislab},
+#'   \code{colormapping}, \code{umi_cutoff}). \code{species_cutoff} is forced to
+#'   NA so it does not add competing horizontal lines.
+#' @return A ggplot object.
+#' @details Uses \code{size} for line widths to match the existing package
+#'   plotting style/ggplot2 version.
+#' @examples
+#' \dontrun{
+#' p <- linear_percent_scatter_bands(gem_df, Yaxislab = "Percent Mouse")
+#' print(p)
+#' }
+#' @importFrom ggplot2 geom_hline annotate
+#' @importFrom scales alpha
+#' @export
+linear_percent_scatter_bands <- function(gem_df,
+                                         cuts = c(.05, .10, .20, .30, .70, .80, .90, .95),
+                                         exclusion_cuts = c(.05, .95),
+                                         interior_col = "grey60",
+                                         exclusion_col = "firebrick",
+                                         label_bands = TRUE,
+                                         ...){
+  
+  dots <- list(...)
+  dots$species_cutoff <- NA   # prevent the base function's own hlines
+  
+  p <- do.call(linear_percent_scatter, c(list(gem_df), dots))
+  
+  for (cc in cuts) {
+    is_excl <- cc %in% exclusion_cuts
+    p <- p + geom_hline(yintercept = cc,
+                        linetype = if (is_excl) "solid" else "dashed",
+                        color    = if (is_excl) exclusion_col else interior_col,
+                        size     = if (is_excl) 0.8 else 0.5)
+  }
+  
+  if (label_bands) {
+    xr <- max(gem_df$totalReads, na.rm = TRUE)
+    p <- p + annotate("text", x = xr, y = cuts,
+                      label = paste0(round(cuts * 100), "%"),
+                      hjust = 1, vjust = -0.3, size = 3, color = "grey30")
+  }
+  
+  return(p)
+}
+
+
+#' @title Multiplet Species Density for a Band
+#' @description Subsets multiplet-called cells to a single band (or a set of
+#'   band labels, e.g. a symmetric pair) and draws the species read-count
+#'   density plot via \code{species_density_plot()}. "all" uses every multiplet.
+#' @param gem_df A data frame processed by \code{prep_gem_counts()} and
+#'   \code{assign_percent_bands()}.
+#' @param bands Either "all" (default) or one or more band labels found in
+#'   \code{band_col} (a length > 1 vector selects a symmetric pair).
+#' @param band_col Character. The band column to match \code{bands} against,
+#'   "percentBand" (default) or "symBand".
+#' @param multiplet_label Character. Label identifying multiplets in
+#'   \code{assigned_species_col}. Default "Multiplet".
+#' @param assigned_species_col Character. Default "AssignedSpecies_10X".
+#' @param graft_col,host_col Species read-count columns. Defaults "GRCh38" / "GRCm39".
+#' @param min_cells Integer. If fewer than this many multiplets fall in the
+#'   band, the plot is skipped (returns NULL with a warning) to avoid
+#'   degenerate densities. Default 20.
+#' @param title Optional plot title. Default NULL derives it from \code{bands}.
+#' @param ... Additional arguments passed to \code{species_density_plot()}.
+#' @return A ggplot object, or NULL if the band is too small.
+#' @examples
+#' \dontrun{
+#' multiplet_band_density(gem_df, bands = "all")
+#' multiplet_band_density(gem_df, bands = c("5-10", "90-95"))                 # symmetric pair
+#' multiplet_band_density(gem_df, bands = "5-10% / 90-95%", band_col = "symBand")
+#' }
+#' @export
+multiplet_band_density <- function(gem_df,
+                                   bands = "all",
+                                   band_col = "percentBand",
+                                   multiplet_label = "Multiplet",
+                                   assigned_species_col = "AssignedSpecies_10X",
+                                   graft_col = "GRCh38",
+                                   host_col = "GRCm39",
+                                   min_cells = 20,
+                                   title = NULL,
+                                   ...){
+  
+  if (!assigned_species_col %in% names(gem_df)) {
+    stop(paste0("Column '", assigned_species_col, "' not found."))
+  }
+  
+  mult <- gem_df[!is.na(gem_df[[assigned_species_col]]) &
+                   gem_df[[assigned_species_col]] == multiplet_label, , drop = FALSE]
+  
+  if (identical(bands, "all")) {
+    sub <- mult
+    ttl <- if (is.null(title)) "All Multiplets" else title
+  } else {
+    if (!band_col %in% names(mult)) {
+      stop(paste0("Column '", band_col,
+                  "' not found. Run assign_percent_bands() first."))
+    }
+    sub <- mult[as.character(mult[[band_col]]) %in% as.character(bands), , drop = FALSE]
+    ttl <- if (is.null(title)) paste(bands, collapse = " + ") else title
+  }
+  
+  if (nrow(sub) < min_cells) {
+    warning(paste0("Band '", ttl, "' has only ", nrow(sub),
+                   " multiplets (< min_cells = ", min_cells, "); skipping."))
+    return(NULL)
+  }
+  
+  species_density_plot(sub,
+                       assigned_species     = multiplet_label,
+                       assigned_species_col = assigned_species_col,
+                       graft_col            = graft_col,
+                       host_col             = host_col,
+                       title                = ttl,
+                       ...)
+}
