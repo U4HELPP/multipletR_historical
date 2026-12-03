@@ -23,20 +23,36 @@ suppressPackageStartupMessages({
 ## ===========================================================================
 ## CONFIG  -- edit these, or pass input_dir / output_dir as Rscript args 1 & 2
 ## ===========================================================================
-code_dir   <- "R"                              # where the package .R files live
-input_dir  <- "/Users/alolex/Desktop/CCTR_Local_Waystation_noBackups/Harrell/MultipletR Manuscript/GEM_data/"                   # folder of GEM classification files
-output_dir <- "/Users/alolex/Desktop/CCTR_Local_Waystation_noBackups/Harrell/MultipletR Manuscript/band_analysis_output/"           # results are written here
-file_pattern <- "*gem_classification.csv"  # regex to select input files
+synthetic <- FALSE
 
+code_dir   <- "R"                              # where the package .R files live
+output_dir <- "/Users/alolex/Desktop/CCTR_Local_Waystation_noBackups/Harrell/MultipletR Manuscript/band_analysis_output_v2/"           # results are written here
+file_pattern <- "*gem_classification.csv"  # regex to select input files
 # Column / label mapping passed to prep_gem_counts().
 # NOTE: the package example data uses host_col = "mm10", not "GRCm39".
 graft_col   <- "GRCh38"      # human / graft read-count column
-host_col    <- "GRCm39"      # mouse / host read-count column  (e.g. "mm10")
-call_col    <- "call"        # classification column
-graft_label <- "GRCh38"      # value in call_col identifying graft
-host_label  <- "GRCm39"      # value in call_col identifying host   (e.g. "mm10")
-mult_label  <- "Multiplet"   # value in call_col identifying multiplet
-suffix      <- "10X"         # -> AssignedSpecies_10X
+host_col    <- "mm10"      # mouse / host read-count column  (e.g. "mm10")
+
+if(synthetic){
+  input_dir <- "/Users/alolex/Desktop/CCTR_Local_Waystation_noBackups/Harrell/MultipletR Manuscript/synthetic_v3"
+  call_col <- "truth"
+  graft_label <- "human"      # value in call_col identifying graft
+  host_label  <- "mouse"      # value in call_col identifying host   (e.g. "mm10")
+  mult_label  <- "multiplet"   # value in call_col identifying multiplet
+  suffix      <- "10X"         # -> AssignedSpecies_10X
+  assigned_col <- "truth"
+} else {
+  input_dir  <- "/Users/alolex/Desktop/CCTR_Local_Waystation_noBackups/Harrell/MultipletR Manuscript/GEM_data/"                   # folder of GEM classification files
+  call_col    <- "call"        # classification column
+  graft_label <- "GRCh38"      # value in call_col identifying graft
+  host_label  <- "mm10"      # value in call_col identifying host   (e.g. "mm10")
+  mult_label  <- "Multiplet"   # value in call_col identifying multiplet
+  suffix      <- "10X"         # -> AssignedSpecies_10X
+  assigned_col <- paste0("AssignedSpecies_", suffix)
+}
+
+
+
 
 # File reading
 read_sep    <- ","
@@ -49,7 +65,7 @@ band_cuts   <- c(.05, .10, .20, .30, .70, .80, .90, .95)
 # Plot options
 which_panels     <- c("all", "symmetric", "individual")  # Task 2 subsets
 include_excluded <- FALSE   # include <5% / >95% bands in Task 2 panels
-min_cells        <- 20      # skip a band's density if fewer multiplets than this
+min_cells        <- 5      # skip a band's density if fewer multiplets than this
 per_sample_subdir <- TRUE   # write each sample's plots into its own subfolder
 plot_device <- "png"
 plot_w      <- 7
@@ -124,7 +140,7 @@ band_count_summary <- function(gem_df, sample_name,
 #' @return (Invisibly) a data frame: the combined band count summary across all
 #'   processed samples.
 #' @export
-run_band_analysis <- function(input_dir, output_dir, file_pattern){
+run_band_analysis <- function(input_dir, output_dir, file_pattern, colormapping = NA){
   
   if (!dir.exists(input_dir)) stop(paste0("input_dir does not exist: ", input_dir))
   dir.create(output_dir, showWarnings = FALSE, recursive = TRUE)
@@ -135,7 +151,6 @@ run_band_analysis <- function(input_dir, output_dir, file_pattern){
   }
   message(paste("Found", length(files), "file(s) to process."))
   
-  assigned_col <- paste0("AssignedSpecies_", suffix)
   all_summaries <- list()
   
   for (f in files) {
@@ -164,6 +179,7 @@ run_band_analysis <- function(input_dir, output_dir, file_pattern){
         gem_df,
         cuts = band_cuts,
         color = assigned_col,
+        colormapping = colormapping,
         title = paste0(sample_name, " - linear percent scatter (bands)"),
         Yaxislab = "Percent Mouse (Host)"
       )
@@ -177,6 +193,7 @@ run_band_analysis <- function(input_dir, output_dir, file_pattern){
         include_excluded = include_excluded,
         min_cells = min_cells,
         assigned_species_col = assigned_col,
+        multiplet_label = mult_label,
         graft_col = graft_col, host_col = host_col
       )
       
@@ -224,4 +241,8 @@ run_band_analysis <- function(input_dir, output_dir, file_pattern){
 ## ===========================================================================
 ## RUN
 ## ===========================================================================
-run_band_analysis(input_dir, output_dir, file_pattern)
+#colormapping <- c("human" = alpha("royalblue", 0.5), "mouse" = alpha("forestgreen", 0.3), "multiplet" = alpha("gold", 1))
+#run_band_analysis(input_dir, output_dir, file_pattern, colormapping)
+
+run_band_analysis(input_dir, output_dir, file_pattern, colormapping = NA)
+

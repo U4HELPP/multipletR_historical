@@ -513,6 +513,8 @@ multiplet_band_density <- function(gem_df,
     return(NULL)
   }
   
+  ttl <- paste0(ttl, " (N = ", nrow(sub), ")")
+  
   species_density_plot(sub,
                        assigned_species     = multiplet_label,
                        assigned_species_col = assigned_species_col,
